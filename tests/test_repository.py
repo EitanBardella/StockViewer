@@ -1,0 +1,292 @@
+import sqlite3
+from contextlib import closing
+from datetime import date
+
+import pytest
+
+from src.core.backup import create_backup
+from src.core.units import UnidadError
+from src.db.database import get_connection, get_default_db_path, init_db
+from src.db.repository import (
+    AnulacionError,
+    NoEncontradoError,
+    RepositorioError,
+    StockInsuficienteError,
+    StockRepository,
+)
+
+HOY = date(2026, 6, 15)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return StockRepository(tmp_path / "datos" / "stock.db")
+
+
+@pytest.fixture
+def producto(repo):
+    return repo.crear_producto("Ácido Limpiador", "Ácido cítrico 10%", "VOLUMEN")
+
+
+def nuevo_lote(repo, producto_id, cantidad="1", unidad="L", vencimiento="2027-01-01"):
+    return repo.crear_lote(
+        producto_id, "2026-01-01", vencimiento, cantidad, unidad, fecha_ingreso="2026-01-02"
+    )
+
+
+def lote(repo, lote_id):
+    return next(x for x in repo.listar_lotes(hoy=HOY) if x["id"] == lote_id)
+
+
+# -- Base de datos ------------------------------------------------------------
+
+
+def test_ruta_por_defecto(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert get_default_db_path() == tmp_path / "MuestraStock" / "stock_muestras.db"
+
+
+def test_conexion_configurada(tmp_path):
+    ruta = tmp_path / "nueva" / "carpeta" / "stock.db"
+    init_db(ruta)
+    init_db(ruta)  # repetible
+    with closing(get_connection(ruta)) as conn:
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.row_factory is sqlite3.Row
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM movimientos", "UPDATE movimientos SET cantidad = 1"])
+def test_historial_inmutable(repo, producto, sql):
+    nuevo_lote(repo, producto)
+    with closing(get_connection(repo.db_path)) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(sql)
+
+
+# -- Productos y lotes --------------------------------------------------------
+
+
+def test_crear_y_buscar_producto(repo, producto):
+    repo.crear_producto("Talco", "Silicato de magnesio", "MASA")
+    assert [p["id"] for p in repo.listar_productos("acido")] == [producto]
+    assert [p["id"] for p in repo.listar_productos("CÍTRICO")] == [producto]
+    # Los comodines de SQL se buscan como texto literal.
+    assert [p["id"] for p in repo.listar_productos("%")] == [producto]
+    assert repo.listar_productos("_") == []
+    assert len(repo.listar_productos()) == 2
+
+
+@pytest.mark.parametrize(
+    ("comercial", "tecnico", "tipo"),
+    [("", "x", "MASA"), ("x", "  ", "MASA"), ("x", "y", "OTRO")],
+)
+def test_producto_invalido(repo, comercial, tecnico, tipo):
+    with pytest.raises(ValueError):
+        repo.crear_producto(comercial, tecnico, tipo)
+
+
+def test_crear_lote_registra_ingreso(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    datos = lote(repo, lote_id)
+    assert datos["stock_actual"] == datos["cantidad_inicial"] == 1_000_000
+    assert datos["nombre_comercial"] == "Ácido Limpiador"
+    assert datos["tipo_unidad"] == "VOLUMEN"
+
+    (ingreso,) = repo.listar_movimientos()
+    assert (ingreso["tipo"], ingreso["cantidad"], ingreso["fecha"]) == (
+        "INGRESO",
+        1_000_000,
+        "2026-01-02",
+    )
+    assert ingreso["anulado"] is False
+
+
+@pytest.mark.parametrize(
+    ("elaboracion", "vencimiento", "cantidad", "unidad"),
+    [
+        ("2026-05-01", "2026-04-01", "1", "L"),
+        ("01/05/2026", "2027-01-01", "1", "L"),
+        ("2026-02-30", "2027-01-01", "1", "L"),
+        ("2026-01-01", "2027-01-01", "0", "L"),
+        ("2026-01-01", "2027-01-01", "1", "kg"),
+    ],
+)
+def test_lote_invalido_no_deja_restos(repo, producto, elaboracion, vencimiento, cantidad, unidad):
+    with pytest.raises(ValueError):
+        repo.crear_lote(producto, elaboracion, vencimiento, cantidad, unidad)
+    assert repo.listar_lotes() == []
+    assert repo.listar_movimientos() == []
+
+
+def test_lote_de_producto_inexistente(repo):
+    with pytest.raises(NoEncontradoError):
+        nuevo_lote(repo, 999)
+
+
+def test_estados_y_filtros(repo, producto):
+    vencido = nuevo_lote(repo, producto, vencimiento="2026-06-14")
+    vence_hoy = nuevo_lote(repo, producto, vencimiento="2026-06-15")
+    en_30 = nuevo_lote(repo, producto, vencimiento="2026-07-15")
+    en_31 = nuevo_lote(repo, producto, vencimiento="2026-07-16")
+    agotado = nuevo_lote(repo, producto, vencimiento="2026-06-01")
+    repo.registrar_gasto(agotado, HOY, "1", "L")
+
+    def ids(filtro):
+        return [x["id"] for x in repo.listar_lotes(filtro=filtro, hoy=HOY)]
+
+    assert ids("VENCIDO") == [vencido]
+    assert ids("POR_VENCER") == [vence_hoy, en_30]
+    assert ids("ACTIVO") == [en_31]
+    assert ids("AGOTADO") == [agotado]
+    assert len(ids("TODOS")) == 5
+    assert repo.listar_lotes(busqueda="inexistente", hoy=HOY) == []
+    with pytest.raises(RepositorioError):
+        ids("OTRO")
+
+
+# -- Gastos -------------------------------------------------------------------
+
+
+def test_gasto_normal(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    repo.registrar_gasto(lote_id, HOY, "250", "cm3", "ensayo")
+    assert lote(repo, lote_id)["stock_actual"] == 750_000
+    gasto = repo.listar_movimientos(tipo="GASTO")[0]
+    assert (gasto["cantidad"], gasto["notas"]) == (-250_000, "ensayo")
+
+
+@pytest.mark.parametrize(
+    ("inicial", "unidad_inicial", "gasto", "unidad", "veces"),
+    [("999,999", "cm3", "333,333", "cm3", 3), ("0,75", "L", "0,25", "L", 3)],
+)
+def test_sin_errores_de_redondeo(repo, producto, inicial, unidad_inicial, gasto, unidad, veces):
+    lote_id = nuevo_lote(repo, producto, inicial, unidad_inicial)
+    for _ in range(veces):
+        repo.registrar_gasto(lote_id, HOY, gasto, unidad)
+    datos = lote(repo, lote_id)
+    assert (datos["stock_actual"], datos["estado"]) == (0, "AGOTADO")
+
+
+def test_gasto_insuficiente_no_cambia_nada(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    with pytest.raises(StockInsuficienteError):
+        repo.registrar_gasto(lote_id, HOY, "1000,001", "cm3")
+    assert lote(repo, lote_id)["stock_actual"] == 1_000_000
+    assert len(repo.listar_movimientos()) == 1
+
+
+def test_gasto_con_unidad_de_otro_tipo(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    with pytest.raises(UnidadError):
+        repo.registrar_gasto(lote_id, HOY, "1", "g")
+
+
+def test_gasto_sobre_lote_inexistente(repo):
+    with pytest.raises(NoEncontradoError):
+        repo.registrar_gasto(999, HOY, "1", "L")
+
+
+def test_gasto_sobre_lote_vencido(repo, producto):
+    lote_id = nuevo_lote(repo, producto, vencimiento="2026-02-01")
+    repo.registrar_gasto(lote_id, HOY, "0,4", "L")
+    datos = lote(repo, lote_id)
+    assert (datos["stock_actual"], datos["estado"]) == (600_000, "VENCIDO")
+
+
+# -- Anulaciones --------------------------------------------------------------
+
+
+def test_anular_gasto(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    gasto = repo.registrar_gasto(lote_id, HOY, "1", "L")
+    anulacion = repo.anular_movimiento(gasto, HOY, "error de carga")
+
+    datos = lote(repo, lote_id)
+    assert (datos["stock_actual"], datos["estado"]) == (1_000_000, "ACTIVO")
+
+    movimientos = {m["id"]: m for m in repo.listar_movimientos()}
+    assert len(movimientos) == 3  # no se borra nada
+    assert movimientos[gasto]["anulado"] is True
+    assert movimientos[anulacion]["anula_a_id"] == gasto
+    assert movimientos[anulacion]["cantidad"] == 1_000_000
+
+
+def test_no_se_anula_dos_veces(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    gasto = repo.registrar_gasto(lote_id, HOY, "100", "cm3")
+    anulacion = repo.anular_movimiento(gasto, HOY)
+    with pytest.raises(AnulacionError, match="ya fue anulado"):
+        repo.anular_movimiento(gasto, HOY)
+    with pytest.raises(AnulacionError):
+        repo.anular_movimiento(anulacion, HOY)
+    assert lote(repo, lote_id)["stock_actual"] == 1_000_000
+
+
+def test_anular_ingreso_exige_anular_antes_los_gastos(repo, producto):
+    lote_id = nuevo_lote(repo, producto)
+    gasto = repo.registrar_gasto(lote_id, HOY, "100", "cm3")
+    ingreso = repo.listar_movimientos(tipo="INGRESO")[0]["id"]
+    with pytest.raises(AnulacionError, match="negativo"):
+        repo.anular_movimiento(ingreso, HOY)
+
+    repo.anular_movimiento(gasto, HOY)
+    repo.anular_movimiento(ingreso, HOY)
+    assert lote(repo, lote_id)["stock_actual"] == 0
+
+
+def test_anular_inexistente(repo):
+    with pytest.raises(NoEncontradoError):
+        repo.anular_movimiento(999, HOY)
+
+
+def test_filtros_de_movimientos(repo, producto):
+    otro = repo.crear_producto("Talco", "Silicato de magnesio", "MASA")
+    lote_id = nuevo_lote(repo, producto)
+    nuevo_lote(repo, otro, "1", "kg")
+    repo.registrar_gasto(lote_id, "2026-03-10", "1", "cm3")
+
+    assert [m["fecha"] for m in repo.listar_movimientos()] == [
+        "2026-03-10",
+        "2026-01-02",
+        "2026-01-02",
+    ]
+    assert len(repo.listar_movimientos(producto_id=otro)) == 1
+    assert len(repo.listar_movimientos(fecha_desde="2026-03-10")) == 1
+    assert len(repo.listar_movimientos(fecha_hasta="2026-01-02")) == 2
+    assert len(repo.listar_movimientos(tipo="GASTO", producto_id=producto)) == 1
+    with pytest.raises(RepositorioError):
+        repo.listar_movimientos(tipo="OTRO")
+
+
+# -- Backups ------------------------------------------------------------------
+
+
+def test_backup_contiene_los_datos(repo, producto):
+    # Una conexión abierta mantiene los cambios en el archivo -wal.
+    with closing(get_connection(repo.db_path)) as abierta:
+        abierta.execute("SELECT 1 FROM productos").fetchall()
+        nuevo_lote(repo, producto)
+        copia = create_backup(repo.db_path)
+
+    assert copia.parent == repo.db_path.parent / "backups"
+    with closing(sqlite3.connect(copia)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT stock_actual FROM lotes").fetchone()[0] == 1_000_000
+    assert [p.name for p in copia.parent.iterdir()] == [copia.name]
+
+
+def test_backup_rotacion(repo, tmp_path):
+    carpeta = tmp_path / "copias"
+    carpeta.mkdir()
+    ajeno = carpeta / "stock_manual.db"
+    ajeno.write_bytes(b"")
+
+    creados = [create_backup(repo.db_path, carpeta, keep_last=3) for _ in range(5)]
+
+    assert sorted(carpeta.iterdir()) == sorted([*creados[-3:], ajeno])
+
+
+def test_backup_de_base_inexistente(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        create_backup(tmp_path / "no_existe.db")
+    assert not (tmp_path / "no_existe.db").exists()
