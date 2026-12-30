@@ -6,14 +6,24 @@ from datetime import date, timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from src.db.repository import StockRepository
+from src.ui import history_tab
+from src.ui.dialogs import movement_dialog
+from src.ui.dialogs.movement_dialog import MovementDialog
 from src.ui.dialogs.product_dialog import ProductDialog, interpretar_cantidad
+from src.ui.history_tab import COL_ACCION as H_ACCION
+from src.ui.history_tab import COL_CANTIDAD as H_CANTIDAD
+from src.ui.history_tab import COL_NOTAS as H_NOTAS
+from src.ui.history_tab import COL_PRODUCTO as H_PRODUCTO
+from src.ui.history_tab import COL_TIPO as H_TIPO
+from src.ui.history_tab import HistoryTab
 from src.ui.main_window import MainWindow
 from src.ui.stock_tab import COL_ACCION, COL_COMERCIAL, COL_ESTADO, COL_STOCK, StockTab
 from src.ui.styles import aplicar_estilos
+from src.ui.widgets import confirmar
 
 
 @pytest.fixture(scope="module")
@@ -109,14 +119,6 @@ def test_cada_boton_sigue_a_su_fila_al_ordenar(app, repo, monkeypatch):
     assert pulsados == [ids["Alfa"], ids["Zeta"]]
 
 
-def test_boton_gasto_no_modifica_el_stock(app, repo, avisos):
-    agregar(repo, "Alfa", 100)
-    pestana = StockTab(repo)
-    pestana.tabla.cellWidget(0, COL_ACCION).click()
-    assert "No se modificó el stock" in avisos[0]
-    assert len(repo.listar_movimientos()) == 1
-
-
 @pytest.mark.parametrize(
     ("texto", "unidad", "tipo", "esperado"),
     [
@@ -188,3 +190,182 @@ def test_alta_invalida_no_guarda(app, repo, avisos, cantidad, dias_vencimiento, 
     assert esperado in avisos[0]
     assert dialogo.result() != QDialog.DialogCode.Accepted
     assert repo.listar_productos() == []
+
+
+# -- Registrar gasto ----------------------------------------------------------
+
+
+def lote_unico(repo):
+    (lote,) = repo.listar_lotes()
+    return lote
+
+
+def test_gasto_vista_previa_y_registro(app, repo, avisos):
+    agregar(repo, "Alfa", 100, "1750", "cm3")
+    dialogo = MovementDialog(repo, lote_unico(repo))
+    assert dialogo.banner.isHidden()
+    assert dialogo.unidad.currentData() == "cm3"
+    assert not dialogo.boton_confirmar.isEnabled()
+
+    dialogo.cantidad.setText("250")
+    assert dialogo.vista_previa.text() == "Se descontarán: 250 cm³ — Nuevo saldo: 1,5 L"
+    assert dialogo.boton_confirmar.isEnabled()
+    dialogo.notas.setText("Ensayo 3")
+    dialogo.boton_confirmar.click()
+
+    assert avisos == []
+    assert dialogo.result() == QDialog.DialogCode.Accepted
+    assert lote_unico(repo)["stock_actual"] == 1_500_000
+    assert repo.listar_movimientos(tipo="GASTO")[0]["notas"] == "Ensayo 3"
+
+
+@pytest.mark.parametrize("texto", ["1000,001", "abc", "0", "-1", ""])
+def test_gasto_invalido_deshabilita_confirmar(app, repo, texto):
+    agregar(repo, "Alfa", 100)
+    dialogo = MovementDialog(repo, lote_unico(repo))
+    dialogo.cantidad.setText(texto)
+    assert not dialogo.boton_confirmar.isEnabled()
+    dialogo.guardar()
+    assert dialogo.result() != QDialog.DialogCode.Accepted
+    assert len(repo.listar_movimientos()) == 1
+
+
+@pytest.mark.parametrize(("acepta", "stock_final"), [(False, 1_000_000), (True, 900_000)])
+def test_gasto_de_lote_vencido_pide_confirmacion(app, repo, monkeypatch, acepta, stock_final):
+    agregar(repo, "Alfa", -3)
+    preguntas: list[str] = []
+
+    def responder(_padre, _titulo, texto, _si):
+        preguntas.append(texto)
+        return acepta
+
+    monkeypatch.setattr(movement_dialog, "confirmar", responder)
+    dialogo = MovementDialog(repo, lote_unico(repo))
+    assert not dialogo.banner.isHidden()
+    dialogo.cantidad.setText("100")
+    dialogo.guardar()
+
+    assert len(preguntas) == 1
+    assert lote_unico(repo)["stock_actual"] == stock_final
+
+
+# -- Historial y sincronización -----------------------------------------------
+
+
+@pytest.fixture
+def acepta_todo(monkeypatch):
+    monkeypatch.setattr(history_tab, "confirmar", lambda *args: True)
+
+
+def boton(pestana, fila):
+    return pestana.tabla.cellWidget(fila, H_ACCION)
+
+
+def test_historial_muestra_y_filtra(app, repo):
+    agregar(repo, "Alfa", 100)
+    agregar(repo, "Talco", 100, "2", "kg", "MASA")
+    lote_id = repo.listar_lotes("alfa")[0]["id"]
+    repo.registrar_gasto(lote_id, date.today() - timedelta(days=60), "250", "cm3", "campo")
+    pestana = HistoryTab(repo)
+    tabla = pestana.tabla
+
+    assert columna(tabla, H_TIPO) == ["Ingreso", "Ingreso", "Gasto"]
+    assert columna(tabla, H_CANTIDAD) == [
+        "+2 kg (2000 g)",
+        "+1 L (1000 cm³)",
+        "−250 cm³ (0,25 L)",
+    ]
+    assert columna(tabla, H_PRODUCTO)[0] == "Talco / Técnico"
+
+    pestana.tipo.setCurrentIndex(pestana.tipo.findData("GASTO"))
+    assert columna(tabla, H_NOTAS) == ["campo"]
+    pestana.tipo.setCurrentIndex(0)
+
+    pestana.producto.setCurrentIndex(2)  # Talco
+    assert tabla.rowCount() == 1
+    pestana.actualizar()  # conserva el filtro
+    assert tabla.rowCount() == 1
+    pestana.producto.setCurrentIndex(0)
+
+    pestana.usar_desde.setChecked(True)
+    assert tabla.rowCount() == 2
+    pestana.usar_desde.setChecked(False)
+    pestana.usar_hasta.setChecked(True)
+    pestana.hasta.setDate(QDate.currentDate().addDays(-1))
+    assert columna(tabla, H_TIPO) == ["Gasto"]
+
+
+def test_anular_actualiza_las_dos_pestanas(app, repo, avisos, acepta_todo):
+    agregar(repo, "Alfa", 100)
+    repo.registrar_gasto(lote_unico(repo)["id"], date.today(), "250", "cm3")
+    ventana = MainWindow(repo)
+    stock, historial = ventana.stock_tab, ventana.history_tab
+    assert columna(stock.tabla, COL_STOCK) == ["750 cm³"]
+
+    boton(historial, 0).click()  # el gasto es el más reciente
+
+    assert avisos == []
+    assert columna(stock.tabla, COL_STOCK) == ["1 L"]
+    assert columna(historial.tabla, H_TIPO) == ["Anulación", "Gasto", "Ingreso"]
+    assert columna(historial.tabla, H_NOTAS)[0].startswith("Compensa: Gasto del")
+    assert [(boton(historial, f).text(), boton(historial, f).isEnabled()) for f in range(3)] == [
+        ("Anular", False),
+        ("Anulado", False),
+        ("Anular", True),
+    ]
+
+
+def test_anular_ingreso_con_gastos_muestra_el_motivo(app, repo, avisos, acepta_todo):
+    agregar(repo, "Alfa", 100)
+    repo.registrar_gasto(lote_unico(repo)["id"], date.today(), "250", "cm3")
+    pestana = HistoryTab(repo)
+    boton(pestana, 1).click()
+    assert "Anule antes los gastos" in avisos[0]
+    assert len(repo.listar_movimientos()) == 2
+
+
+def test_anular_cancelado_no_cambia_nada(app, repo, monkeypatch):
+    agregar(repo, "Alfa", 100)
+    monkeypatch.setattr(history_tab, "confirmar", lambda *args: False)
+    boton(HistoryTab(repo), 0).click()
+    assert len(repo.listar_movimientos()) == 1
+
+
+def test_gasto_desde_stock_actualiza_el_historial(app, repo, monkeypatch):
+    agregar(repo, "Alfa", 100)
+    ventana = MainWindow(repo)
+
+    def completar(dialogo):
+        dialogo.cantidad.setText("100")
+        dialogo.guardar()
+        return dialogo.result()
+
+    monkeypatch.setattr(MovementDialog, "exec", completar)
+    ventana.stock_tab.tabla.cellWidget(0, COL_ACCION).click()
+
+    assert columna(ventana.stock_tab.tabla, COL_STOCK) == ["900 cm³"]
+    assert columna(ventana.history_tab.tabla, H_TIPO) == ["Gasto", "Ingreso"]
+
+
+def test_refresca_solo_si_cambio_el_dia(app, repo, monkeypatch):
+    ventana = MainWindow(repo)
+    llamadas: list[bool] = []
+    monkeypatch.setattr(ventana.stock_tab, "actualizar", lambda: llamadas.append(True))
+    pestanas = ventana.centralWidget()
+
+    pestanas.setCurrentIndex(1)
+    assert llamadas == []
+    ventana._dia = date.today() - timedelta(days=1)
+    pestanas.setCurrentIndex(0)
+    assert llamadas == [True]
+
+
+@pytest.mark.parametrize(("pulsar", "esperado"), [("Sí, anular", True), ("Cancelar", False)])
+def test_cartel_de_confirmacion(app, pulsar, esperado):
+    def responder():
+        caja = app.activeModalWidget()
+        assert caja.defaultButton().text() == "Cancelar"
+        next(b for b in caja.buttons() if b.text() == pulsar).click()
+
+    QTimer.singleShot(0, responder)
+    assert confirmar(None, "Título", "¿Seguro?", "Sí, anular") is esperado

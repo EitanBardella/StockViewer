@@ -1,6 +1,5 @@
 """Alta de una muestra: producto nuevo con su primer lote, o lote de un producto existente."""
 
-import re
 import sqlite3
 from datetime import date
 
@@ -8,12 +7,10 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
-    QDateEdit,
     QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -22,14 +19,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.units import FACTORES, TipoUnidad, format_numero, to_milli_base
+from src.core.units import FACTORES, TipoUnidad, to_milli_base
 from src.db.repository import StockRepository
 from src.ui.styles import TEXTO_AVISO, TEXTO_ERROR, TEXTO_OK
+from src.ui.widgets import (
+    SIMBOLOS,
+    a_date,
+    aviso_de_miles,
+    con_equivalencia,
+    etiqueta_multilinea,
+    mostrar_mensaje,
+    selector_fecha,
+)
 
-SIMBOLOS = {"L": "L", "cm3": "cm³", "kg": "kg", "g": "g"}
 NOMBRES_TIPO = {TipoUnidad.VOLUMEN: "Volumen", TipoUnidad.MASA: "Masa"}
-# "1.000" o "12.500": quien escribe puede haber querido separar miles.
-_PARECE_MILES = re.compile(r"\s*[1-9]\d{0,2}\.\d{3}\s*")
 
 
 def interpretar_cantidad(texto: str, unidad: str, tipo_unidad: str) -> tuple[bool, str, str]:
@@ -41,39 +44,11 @@ def interpretar_cantidad(texto: str, unidad: str, tipo_unidad: str) -> tuple[boo
     except ValueError as error:
         return False, f"{error} Use coma para los decimales, sin separar los miles.", TEXTO_ERROR
 
-    grande, chica = FACTORES[TipoUnidad(tipo_unidad)]
-    if milli < FACTORES[TipoUnidad(tipo_unidad)][grande]:
-        grande, chica = chica, grande
-    principal, secundaria = (
-        f"{format_numero(milli, u, tipo_unidad)} {SIMBOLOS[u]}" for u in (grande, chica)
-    )
-    mensaje = f"Se cargarán: {principal} ({secundaria})"
-    if _PARECE_MILES.fullmatch(texto):
-        aviso = "Atención: el punto es decimal, no separa miles."
+    mensaje = f"Se cargarán: {con_equivalencia(milli, tipo_unidad)}"
+    aviso = aviso_de_miles(texto)
+    if aviso:
         return True, f"{mensaje}\n{aviso}", TEXTO_AVISO
     return True, mensaje, TEXTO_OK
-
-
-def _selector_fecha(fecha: QDate) -> QDateEdit:
-    selector = QDateEdit(fecha)
-    selector.setCalendarPopup(True)
-    selector.setDisplayFormat("dd/MM/yyyy")
-    return selector
-
-
-def _a_date(selector: QDateEdit) -> date:
-    return selector.date().toPython()
-
-
-def _etiqueta() -> QLabel:
-    etiqueta = QLabel()
-    etiqueta.setWordWrap(True)
-    return etiqueta
-
-
-def _mostrar(etiqueta: QLabel, mensaje: str, color: str) -> None:
-    etiqueta.setText(mensaje)
-    etiqueta.setStyleSheet(f"color: {color}; font-weight: bold;")
 
 
 class ProductDialog(QDialog):
@@ -143,13 +118,13 @@ class ProductDialog(QDialog):
     def _crear_grupo_lote(self) -> QGroupBox:
         grupo = QGroupBox("Lote")
         hoy = QDate.currentDate()
-        self.elaboracion = _selector_fecha(hoy)
-        self.vencimiento = _selector_fecha(hoy.addYears(1))
-        self.aviso_fechas = _etiqueta()
+        self.elaboracion = selector_fecha(hoy)
+        self.vencimiento = selector_fecha(hoy.addYears(1))
+        self.aviso_fechas = etiqueta_multilinea()
         self.cantidad = QLineEdit()
         self.cantidad.setPlaceholderText("Ejemplo: 1,5")
         self.unidad = QComboBox()
-        self.vista_previa = _etiqueta()
+        self.vista_previa = etiqueta_multilinea()
         self.vista_previa.setMinimumHeight(self.fontMetrics().lineSpacing() * 3)
         self.notas_lote = QLineEdit()
         self.notas_lote.setPlaceholderText("Opcional")
@@ -230,13 +205,13 @@ class ProductDialog(QDialog):
     def _actualizar_vista_previa(self) -> None:
         tipo, unidad = self._tipo_actual(), self.unidad.currentData()
         if not tipo or not unidad:
-            _mostrar(self.vista_previa, "Elija un producto.", TEXTO_AVISO)
+            mostrar_mensaje(self.vista_previa, "Elija un producto.", TEXTO_AVISO)
             return
         _, mensaje, color = interpretar_cantidad(self.cantidad.text(), unidad, tipo)
-        _mostrar(self.vista_previa, mensaje, color)
+        mostrar_mensaje(self.vista_previa, mensaje, color)
 
     def _actualizar_fechas(self) -> None:
-        elaboracion, vencimiento = _a_date(self.elaboracion), _a_date(self.vencimiento)
+        elaboracion, vencimiento = a_date(self.elaboracion), a_date(self.vencimiento)
         dias = (vencimiento - date.today()).days
         if vencimiento < elaboracion:
             mensaje, color = "El vencimiento es anterior a la elaboración.", TEXTO_ERROR
@@ -247,7 +222,7 @@ class ProductDialog(QDialog):
         else:
             mensaje = f"Vence en {dias} {'día' if dias == 1 else 'días'}."
             color = TEXTO_AVISO if dias <= 30 else TEXTO_OK
-        _mostrar(self.aviso_fechas, mensaje, color)
+        mostrar_mensaje(self.aviso_fechas, mensaje, color)
 
     # -- Guardado ------------------------------------------------------------
 
@@ -259,7 +234,7 @@ class ProductDialog(QDialog):
                 return "Falta el nombre técnico."
         elif self._tipo_actual() is None:
             return "Elija un producto de la lista."
-        if _a_date(self.vencimiento) < _a_date(self.elaboracion):
+        if a_date(self.vencimiento) < a_date(self.elaboracion):
             return "El vencimiento no puede ser anterior a la elaboración."
         valida, mensaje, _ = interpretar_cantidad(
             self.cantidad.text(), self.unidad.currentData(), self._tipo_actual()
@@ -272,7 +247,7 @@ class ProductDialog(QDialog):
             QMessageBox.warning(self, "Revise los datos", error)
             return
 
-        fechas = (_a_date(self.elaboracion), _a_date(self.vencimiento))
+        fechas = (a_date(self.elaboracion), a_date(self.vencimiento))
         cantidad = (self.cantidad.text(), self.unidad.currentData())
         notas_lote = self.notas_lote.text().strip()
         self.setCursor(Qt.CursorShape.WaitCursor)

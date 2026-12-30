@@ -1,8 +1,6 @@
 """Pestaña "Stock actual": lotes con semáforo de vencimientos."""
 
-from datetime import date
-
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -12,18 +10,18 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from src.core.units import format_stock
 from src.db.repository import FILTROS_LOTES, StockRepository, normalizar
+from src.ui.dialogs.movement_dialog import MovementDialog
 from src.ui.dialogs.product_dialog import ProductDialog
 from src.ui.styles import ALTO_FILA, COLORES_ESTADO, ETIQUETAS_ESTADO
+from src.ui.widgets import Celda, fecha_visible
 
 COLUMNAS = (
     "Nombre Comercial",
@@ -40,23 +38,9 @@ COL_ESTADO, COL_STOCK, COL_ACCION = range(4, 7)
 ORDEN_ESTADO = {"VENCIDO": 0, "POR_VENCER": 1, "ACTIVO": 2, "AGOTADO": 3}
 
 
-class _Celda(QTableWidgetItem):
-    """Celda que se ordena por una clave propia y no por el texto visible."""
-
-    def __init__(self, texto: str, clave) -> None:
-        super().__init__(texto)
-        self.clave = clave
-        self.setFlags(Qt.ItemFlag.ItemIsEnabled)
-
-    def __lt__(self, otra: QTableWidgetItem) -> bool:
-        return self.clave < otra.clave
-
-
-def _fecha_visible(iso: str) -> str:
-    return date.fromisoformat(iso).strftime("%d/%m/%Y")
-
-
 class StockTab(QWidget):
+    data_changed = Signal()
+
     def __init__(self, repo: StockRepository, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.repo = repo
@@ -156,21 +140,21 @@ class StockTab(QWidget):
     def _llenar_fila(self, fila: int, lote: dict) -> None:
         estado = lote["estado"]
         celdas = {
-            COL_COMERCIAL: _Celda(lote["nombre_comercial"], normalizar(lote["nombre_comercial"])),
-            COL_TECNICO: _Celda(lote["nombre_tecnico"], normalizar(lote["nombre_tecnico"])),
-            COL_ELABORACION: _Celda(
-                _fecha_visible(lote["fecha_elaboracion"]), lote["fecha_elaboracion"]
+            COL_COMERCIAL: Celda(lote["nombre_comercial"], normalizar(lote["nombre_comercial"])),
+            COL_TECNICO: Celda(lote["nombre_tecnico"], normalizar(lote["nombre_tecnico"])),
+            COL_ELABORACION: Celda(
+                fecha_visible(lote["fecha_elaboracion"]), lote["fecha_elaboracion"]
             ),
-            COL_VENCIMIENTO: _Celda(
-                _fecha_visible(lote["fecha_vencimiento"]), lote["fecha_vencimiento"]
+            COL_VENCIMIENTO: Celda(
+                fecha_visible(lote["fecha_vencimiento"]), lote["fecha_vencimiento"]
             ),
-            COL_ESTADO: _Celda(ETIQUETAS_ESTADO[estado], ORDEN_ESTADO[estado]),
+            COL_ESTADO: Celda(ETIQUETAS_ESTADO[estado], ORDEN_ESTADO[estado]),
             # Volumen y masa no se comparan entre sí: se agrupan por tipo.
-            COL_STOCK: _Celda(
+            COL_STOCK: Celda(
                 format_stock(lote["stock_actual"], lote["tipo_unidad"]),
                 (lote["tipo_unidad"], lote["stock_actual"]),
             ),
-            COL_ACCION: _Celda("", lote["id"]),
+            COL_ACCION: Celda("", lote["id"]),
         }
         fondo, texto = COLORES_ESTADO[estado]
         celdas[COL_ESTADO].setBackground(QColor(fondo))
@@ -196,11 +180,10 @@ class StockTab(QWidget):
             self.buscador.clear()
             self.filtro.setCurrentIndex(0)
             self.actualizar()
+            self.data_changed.emit()
 
     def registrar_gasto(self, lote_id: int) -> None:
-        """Provisorio hasta la Fase 3."""
-        QMessageBox.information(
-            self,
-            "Registrar gasto",
-            "El registro de gastos todavía no está disponible. No se modificó el stock.",
-        )
+        lote = next(x for x in self.repo.listar_lotes() if x["id"] == lote_id)
+        if MovementDialog(self.repo, lote, self).exec() == QDialog.DialogCode.Accepted:
+            self.actualizar()
+            self.data_changed.emit()

@@ -27,6 +27,20 @@ ETIQUETAS_ESTADO = {
     "AGOTADO": "Agotado",
 }
 
+# tipo de movimiento: (fondo, texto)
+COLORES_TIPO = {
+    "INGRESO": ("#d4edda", "#14532d"),
+    "GASTO": ("#dbe7ff", "#122a66"),
+    "AJUSTE": ("#eadcf8", "#3d1a5c"),
+    "ANULACION": ("#e2e3e5", "#41464b"),
+}
+ETIQUETAS_TIPO = {
+    "INGRESO": "Ingreso",
+    "GASTO": "Gasto",
+    "AJUSTE": "Ajuste",
+    "ANULACION": "Anulación",
+}
+
 # Sin reglas sobre `QTableWidget::item`: anularían los colores del semáforo.
 HOJA_DE_ESTILOS = f"""
 /* Windows asigna a tablas y encabezados una fuente propia más chica. */
@@ -38,6 +52,9 @@ QPushButton#primario {{
     border: 1px solid {PRIMARIO}; border-radius: 5px;
 }}
 QPushButton#primario:hover {{ background: #1e40af; }}
+QPushButton#primario:disabled {{
+    background: #d5d8dc; color: #6b7075; border: 1px solid #b8bdc2;
+}}
 QPushButton#primario:focus {{ border: 2px solid {TEXTO}; }}
 QPushButton#accionFila {{ padding: 4px 12px; margin: 5px 8px; }}
 QHeaderView::section {{
