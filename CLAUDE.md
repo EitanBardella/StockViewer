@@ -24,7 +24,7 @@ descuento automático e historial de movimientos.
 - `main.py`: punto de entrada.
 - `src/core/`: unidades y conversiones, backups.
 - `src/db/`: conexión, esquema y repositorio.
-- `src/services/`: exportación a Excel.
+- `src/services/`: exportación a Excel y copia de seguridad automática.
 - `src/ui/`: ventana principal, pestañas, diálogos y estilos.
 - `tests/`: pruebas con pytest.
 
@@ -48,6 +48,21 @@ descuento automático e historial de movimientos.
 - `get_connection`, `init_db` y `StockRepository` aceptan una ruta explícita; en desarrollo y
   tests se usa siempre una, para no tocar los datos reales.
 - `schema.sql` debe incluirse como archivo de datos al empaquetar con PyInstaller.
+
+## Copias de seguridad
+
+Una por día (`stock_muestras_AAAA-MM-DD.db`): se crea o actualiza al abrir y, si hubo cambios,
+al cerrar. Se conservan las 30 más recientes. Sin movimientos no se copia. Para restaurar:
+cerrar la app, borrar `stock_muestras.db-wal` y `-shm` si existen, y reemplazar
+`stock_muestras.db` por la copia elegida.
+
+## Empaquetado
+
+```powershell
+.\.venv\Scripts\pyinstaller.exe muestrastock.spec --noconfirm
+```
+
+Genera `dist\MuestraStock\`: hay que distribuir la carpeta completa, no solo el `.exe`.
 
 ## Lotes vencidos
 

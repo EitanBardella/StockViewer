@@ -6,9 +6,9 @@ from datetime import date
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import QDateEdit, QLabel, QMessageBox, QTableWidgetItem, QWidget
 
-from src.core.units import FACTORES, TipoUnidad, format_numero
+from src.core.units import SIMBOLOS, con_equivalencia
 
-SIMBOLOS = {"L": "L", "cm3": "cm³", "kg": "kg", "g": "g"}
+__all__ = ["SIMBOLOS", "con_equivalencia"]
 # "1.000" o "12.500": quien escribe puede haber querido separar miles.
 _PARECE_MILES = re.compile(r"\s*[1-9]\d{0,2}\.\d{3}\s*")
 
@@ -17,17 +17,6 @@ def aviso_de_miles(texto: str) -> str | None:
     if _PARECE_MILES.fullmatch(texto):
         return "Atención: el punto es decimal, no separa miles."
     return None
-
-
-def con_equivalencia(valor_milli: int, tipo_unidad: str) -> str:
-    """`1,5 L (1500 cm³)` o `250 cm³ (0,25 L)`: primero la unidad más legible."""
-    grande, chica = FACTORES[TipoUnidad(tipo_unidad)]
-    if abs(valor_milli) < FACTORES[TipoUnidad(tipo_unidad)][grande]:
-        grande, chica = chica, grande
-    principal, secundaria = (
-        f"{format_numero(valor_milli, u, tipo_unidad)} {SIMBOLOS[u]}" for u in (grande, chica)
-    )
-    return f"{principal} ({secundaria})"
 
 
 def fecha_visible(iso: str) -> str:

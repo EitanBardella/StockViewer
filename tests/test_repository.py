@@ -1,6 +1,6 @@
 import sqlite3
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -14,6 +14,7 @@ from src.db.repository import (
     StockInsuficienteError,
     StockRepository,
 )
+from src.services.respaldo import respaldo_automatico
 
 HOY = date(2026, 6, 15)
 
@@ -286,15 +287,61 @@ def test_backup_contiene_los_datos(repo, producto):
     assert [p.name for p in copia.parent.iterdir()] == [copia.name]
 
 
-def test_backup_rotacion(repo, tmp_path):
+def test_backup_uno_por_dia_se_actualiza(repo, producto):
+    primera = create_backup(repo.db_path, today=HOY)
+    nuevo_lote(repo, producto)
+    segunda = create_backup(repo.db_path, today=HOY)
+
+    assert primera == segunda
+    assert segunda.name == "stock_2026-06-15.db"
+    assert [p.name for p in segunda.parent.iterdir()] == [segunda.name]
+    with closing(sqlite3.connect(segunda)) as conn:
+        assert conn.execute("SELECT count(*) FROM lotes").fetchone()[0] == 1
+
+
+def test_backup_conserva_los_ultimos_30_dias_de_uso(repo, tmp_path):
     carpeta = tmp_path / "copias"
     carpeta.mkdir()
     ajeno = carpeta / "stock_manual.db"
     ajeno.write_bytes(b"")
 
-    creados = [create_backup(repo.db_path, carpeta, keep_last=3) for _ in range(5)]
+    creados = [
+        create_backup(repo.db_path, carpeta, today=HOY + timedelta(days=i)) for i in range(32)
+    ]
+    assert sorted(carpeta.iterdir()) == sorted([*creados[-30:], ajeno])
 
-    assert sorted(carpeta.iterdir()) == sorted([*creados[-3:], ajeno])
+    # Tras meses sin usar el programa no se borra todo lo anterior.
+    create_backup(repo.db_path, carpeta, today=HOY + timedelta(days=200))
+    assert len(list(carpeta.iterdir())) == 31
+
+
+def test_backup_fallido_no_pisa_la_copia_del_dia(repo):
+    copia = create_backup(repo.db_path, today=HOY)
+    contenido = copia.read_bytes()
+    repo.db_path.write_bytes(b"esto no es una base" * 100)
+    for extra in ("-wal", "-shm"):
+        repo.db_path.with_name(repo.db_path.name + extra).unlink(missing_ok=True)
+
+    with pytest.raises(sqlite3.Error):
+        create_backup(repo.db_path, today=HOY)
+    assert copia.read_bytes() == contenido
+    assert [p.name for p in copia.parent.iterdir()] == [copia.name]
+
+
+def test_respaldo_automatico(repo, producto):
+    carpeta = repo.db_path.parent / "backups"
+    assert respaldo_automatico(repo) is None
+    assert not carpeta.exists()  # sin movimientos no se copia
+
+    nuevo_lote(repo, producto)
+    assert respaldo_automatico(repo) is None
+    assert len(list(carpeta.iterdir())) == 1
+
+
+def test_respaldo_automatico_informa_el_error(repo, producto):
+    nuevo_lote(repo, producto)
+    (repo.db_path.parent / "backups").write_text("ocupa el lugar de la carpeta")
+    assert "No se pudo" in respaldo_automatico(repo)
 
 
 def test_backup_de_base_inexistente(tmp_path):

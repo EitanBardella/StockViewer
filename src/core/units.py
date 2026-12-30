@@ -24,6 +24,8 @@ FACTORES: dict[TipoUnidad, dict[str, int]] = {
     TipoUnidad.MASA: {"kg": 1_000_000, "g": 1_000},
 }
 
+SIMBOLOS = {"L": "L", "cm3": "cm³", "kg": "kg", "g": "g"}
+
 _MAX_ENTERO_SQLITE = 2**63 - 1
 # Margen para el ruido binario de un float (p. ej. 0.1 + 0.2).
 _TOLERANCIA_FLOAT = Decimal("0.000001")
@@ -116,3 +118,14 @@ def format_stock(valor_milli: int, tipo_unidad: str) -> str:
         unidad, simbolo = chica, simbolo_chico
 
     return f"{format_numero(valor_milli, unidad, tipo)} {simbolo}"
+
+
+def con_equivalencia(valor_milli: int, tipo_unidad: str) -> str:
+    """`1,5 L (1500 cm³)` o `250 cm³ (0,25 L)`: primero la unidad más legible."""
+    grande, chica = FACTORES[TipoUnidad(tipo_unidad)]
+    if abs(valor_milli) < FACTORES[TipoUnidad(tipo_unidad)][grande]:
+        grande, chica = chica, grande
+    principal, secundaria = (
+        f"{format_numero(valor_milli, u, tipo_unidad)} {SIMBOLOS[u]}" for u in (grande, chica)
+    )
+    return f"{principal} ({secundaria})"

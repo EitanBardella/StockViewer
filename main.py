@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.db.database import get_default_db_path, init_db
 from src.db.repository import StockRepository
+from src.services.respaldo import respaldo_automatico
 from src.ui.main_window import MainWindow
 from src.ui.styles import aplicar_estilos
 
@@ -26,8 +27,11 @@ def main() -> int:
         )
         return 1
 
+    error_respaldo = respaldo_automatico(repo)
     ventana = MainWindow(repo)
     ventana.show()
+    if error_respaldo:
+        QMessageBox.warning(ventana, "Copia de seguridad", error_respaldo)
     return app.exec()
 
 

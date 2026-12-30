@@ -7,10 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QDate, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from src.db.repository import StockRepository
-from src.ui import history_tab
+from src.ui import history_tab, main_window
 from src.ui.dialogs import movement_dialog
 from src.ui.dialogs.movement_dialog import MovementDialog
 from src.ui.dialogs.product_dialog import ProductDialog, interpretar_cantidad
@@ -369,3 +369,42 @@ def test_cartel_de_confirmacion(app, pulsar, esperado):
 
     QTimer.singleShot(0, responder)
     assert confirmar(None, "Título", "¿Seguro?", "Sí, anular") is esperado
+
+
+# -- Exportación y copia de seguridad -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("falla", "esperado"), [(None, "Se guardó en"), (PermissionError, "abierto en Excel")]
+)
+def test_boton_exportar(app, repo, avisos, monkeypatch, tmp_path, falla, esperado):
+    destino = tmp_path / "salida.xlsx"
+    propuestas: list[str] = []
+
+    def elegir(_padre, _titulo, propuesta, _filtro):
+        propuestas.append(propuesta)
+        return str(destino), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", elegir)
+    if falla:
+
+        def fallar(*args):
+            raise falla
+
+        monkeypatch.setattr(main_window, "export_to_excel", fallar)
+    ventana = MainWindow(repo)  # la referencia evita que Qt destruya la ventana
+    ventana.boton_exportar.click()
+
+    assert propuestas[0].endswith(f"MuestraStock_{date.today().isoformat()}.xlsx")
+    assert esperado in avisos[0]
+    assert destino.exists() is (falla is None)
+
+
+@pytest.mark.parametrize("hubo_cambios", [False, True])
+def test_copia_al_cerrar_solo_si_hubo_cambios(app, repo, hubo_cambios):
+    agregar(repo, "Alfa", 100)
+    ventana = MainWindow(repo)
+    if hubo_cambios:
+        ventana.stock_tab.data_changed.emit()
+    ventana.close()
+    assert (repo.db_path.parent / "backups").exists() is hubo_cambios

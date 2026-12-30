@@ -4,6 +4,10 @@ from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
+from src.core.etiquetas import ETIQUETAS_ESTADO, ETIQUETAS_TIPO
+
+__all__ = ["ETIQUETAS_ESTADO", "ETIQUETAS_TIPO"]
+
 TAMANO_FUENTE = 11
 ALTO_FILA = 48
 
@@ -20,13 +24,6 @@ COLORES_ESTADO = {
     "VENCIDO": ("#f8c4c4", "#4a0d0d"),
     "AGOTADO": ("#e2e3e5", "#41464b"),
 }
-ETIQUETAS_ESTADO = {
-    "ACTIVO": "Activo",
-    "POR_VENCER": "Por vencer",
-    "VENCIDO": "Vencido",
-    "AGOTADO": "Agotado",
-}
-
 # tipo de movimiento: (fondo, texto)
 COLORES_TIPO = {
     "INGRESO": ("#d4edda", "#14532d"),
@@ -34,13 +31,6 @@ COLORES_TIPO = {
     "AJUSTE": ("#eadcf8", "#3d1a5c"),
     "ANULACION": ("#e2e3e5", "#41464b"),
 }
-ETIQUETAS_TIPO = {
-    "INGRESO": "Ingreso",
-    "GASTO": "Gasto",
-    "AJUSTE": "Ajuste",
-    "ANULACION": "Anulación",
-}
-
 # Sin reglas sobre `QTableWidget::item`: anularían los colores del semáforo.
 HOJA_DE_ESTILOS = f"""
 /* Windows asigna a tablas y encabezados una fuente propia más chica. */
@@ -64,6 +54,7 @@ QHeaderView::section {{
 }}
 QTableWidget {{ gridline-color: #ced4da; }}
 QTabBar::tab {{ padding: 10px 24px; }}
+QPushButton#accionBarra {{ padding: 6px 16px; margin: 0 8px 4px 0; }}
 QTabBar::tab:selected {{ font-weight: bold; }}
 QGroupBox {{ font-weight: bold; margin-top: 14px; padding-top: 10px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 8px; }}

@@ -36,6 +36,7 @@ exports/
 build/
 dist/
 *.spec
+!muestrastock.spec
 
 # Editores y sistema
 .vscode/
