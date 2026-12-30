@@ -1,5 +1,6 @@
 """Punto de entrada de MuestraStock."""
 
+import os
 import sqlite3
 import sys
 
@@ -8,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from src.db.database import get_default_db_path, init_db
 from src.db.repository import StockRepository
 from src.services.respaldo import respaldo_automatico
+from src.ui.lector_etiquetas import hay_lecturas_en_curso
 from src.ui.main_window import MainWindow
 from src.ui.styles import aplicar_estilos
 
@@ -32,7 +34,11 @@ def main() -> int:
     ventana.show()
     if error_respaldo:
         QMessageBox.warning(ventana, "Copia de seguridad", error_respaldo)
-    return app.exec()
+    codigo = app.exec()
+    if hay_lecturas_en_curso():
+        # La consulta a Ollama no se puede interrumpir. Todo lo demás ya se guardó.
+        os._exit(codigo)
+    return codigo
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from src.db.repository import StockRepository
 from src.services.excel_export import export_to_excel
 from src.services.respaldo import respaldo_automatico
+from src.ui.excel_vivo import ExcelVivo
 from src.ui.history_tab import HistoryTab
 from src.ui.stock_tab import StockTab
 
@@ -40,6 +41,9 @@ class MainWindow(QMainWindow):
         self.boton_exportar.clicked.connect(self.exportar)
         pestanas.setCornerWidget(self.boton_exportar)
         self.setCentralWidget(pestanas)
+
+        self.excel_vivo = ExcelVivo(repo)
+        self.statusBar().addWidget(self.excel_vivo)
 
         for pestana in (self.stock_tab, self.history_tab):
             pestana.data_changed.connect(self._registrar_cambio)
@@ -82,6 +86,9 @@ class MainWindow(QMainWindow):
             error = respaldo_automatico(self.repo)
             if error:
                 QMessageBox.warning(self, "Copia de seguridad", error)
+        aviso = self.excel_vivo.actualizar_archivo()
+        if aviso:
+            QMessageBox.warning(self, "Stock_Actual.xlsx", aviso)
         super().closeEvent(event)
 
     def refrescar_si_cambio_el_dia(self) -> None:

@@ -18,6 +18,8 @@ descuento automático e historial de movimientos.
 - SQLite, vía el módulo estándar `sqlite3` (datos)
 - openpyxl (exportación a Excel)
 - PyInstaller (empaquetado para Windows)
+- Ollama local, **opcional**, para leer fotos de etiquetas (solo `localhost`; la carga manual
+  funciona siempre y el usuario revisa todo antes de guardar)
 
 ## Estructura
 
@@ -63,6 +65,12 @@ cerrar la app, borrar `stock_muestras.db-wal` y `-shm` si existen, y reemplazar
 ```
 
 Genera `dist\MuestraStock\`: hay que distribuir la carpeta completa, no solo el `.exe`.
+
+## Preferencias
+
+`config.json`, junto a la base: `excel_vivo_activo`, `excel_vivo_ruta` y `modelo_ollama`
+(opcional; por defecto `qwen2.5vl:7b`). El Excel vivo se sobrescribe en cada cierre, salvo que
+no haya movimientos y el archivo ya exista.
 
 ## Lotes vencidos
 

@@ -211,15 +211,22 @@ class StockRepository:
         notas: str = "",
     ) -> int:
         """Descuenta stock. Los lotes vencidos se permiten: la interfaz pide confirmación."""
-        dia = _fecha_iso(fecha)
         with self._transaccion() as conn:
-            lote = self._obtener_lote(conn, lote_id)
-            milli = to_milli_base(cantidad, unidad, lote["tipo_unidad"])
-            if milli > lote["stock_actual"]:
-                raise StockInsuficienteError("La cantidad supera el stock disponible del lote.")
-            movimiento_id = self._insertar_movimiento(conn, lote_id, "GASTO", dia, -milli, notas)
-            self._actualizar_stock(conn, lote, lote["stock_actual"] - milli)
-            return movimiento_id
+            return self._gastar(conn, lote_id, fecha, cantidad, unidad, notas)
+
+    def registrar_gastos(self, gastos: list[dict]) -> list[int]:
+        """Registra varios gastos en una transacción: se guardan todos o ninguno.
+
+        Cada gasto tiene las claves `lote_id`, `fecha`, `cantidad`, `unidad` y `notas`.
+        """
+        with self._transaccion() as conn:
+            ids = []
+            for numero, gasto in enumerate(gastos, start=1):
+                try:
+                    ids.append(self._gastar(conn, **gasto))
+                except ValueError as error:
+                    raise type(error)(f"Fila {numero}: {error}") from error
+            return ids
 
     def anular_movimiento(self, movimiento_id: int, fecha: date | str, notas: str = "") -> int:
         """Crea un movimiento ANULACION que revierte el original."""
@@ -359,6 +366,24 @@ class StockRepository:
         ).lastrowid
         self._insertar_movimiento(conn, lote_id, "INGRESO", ingreso, milli)
         return lote_id
+
+    def _gastar(
+        self,
+        conn: sqlite3.Connection,
+        lote_id: int,
+        fecha: date | str,
+        cantidad: float | str,
+        unidad: str,
+        notas: str = "",
+    ) -> int:
+        dia = _fecha_iso(fecha)
+        lote = self._obtener_lote(conn, lote_id)
+        milli = to_milli_base(cantidad, unidad, lote["tipo_unidad"])
+        if milli > lote["stock_actual"]:
+            raise StockInsuficienteError("La cantidad supera el stock disponible del lote.")
+        movimiento_id = self._insertar_movimiento(conn, lote_id, "GASTO", dia, -milli, notas)
+        self._actualizar_stock(conn, lote, lote["stock_actual"] - milli)
+        return movimiento_id
 
     @staticmethod
     def _obtener_lote(conn: sqlite3.Connection, lote_id: int) -> sqlite3.Row:

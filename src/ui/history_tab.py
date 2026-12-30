@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 from src.db.repository import TIPOS_MOVIMIENTO, StockRepository
 from src.ui.styles import ALTO_FILA, COLORES_TIPO, ETIQUETAS_TIPO
 from src.ui.widgets import (
+    DERECHA,
+    IZQUIERDA,
     Celda,
     a_date,
     con_equivalencia,
@@ -168,10 +170,9 @@ class HistoryTab(QWidget):
         fondo, texto = COLORES_TIPO[movimiento["tipo"]]
         celdas[COL_TIPO].setBackground(QColor(fondo))
         celdas[COL_TIPO].setForeground(QColor(texto))
-        celdas[COL_TIPO].setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        celdas[COL_CANTIDAD].setTextAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
+        celdas[COL_CANTIDAD].setTextAlignment(DERECHA)
+        for columna in (COL_PRODUCTO, COL_NOTAS):
+            celdas[columna].setTextAlignment(IZQUIERDA)
         celdas[COL_PRODUCTO].setToolTip(producto)
         celdas[COL_NOTAS].setToolTip(notas)
         for columna, celda in celdas.items():

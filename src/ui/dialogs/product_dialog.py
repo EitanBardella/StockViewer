@@ -2,12 +2,15 @@
 
 import sqlite3
 from datetime import date
+from decimal import Decimal
+from pathlib import Path
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -19,8 +22,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.config import cargar_config
 from src.core.units import FACTORES, TipoUnidad, to_milli_base
 from src.db.repository import StockRepository
+from src.services.ollama_extractor import MODELO_POR_DEFECTO
+from src.ui.lector_etiquetas import LectorEtiqueta
 from src.ui.styles import TEXTO_AVISO, TEXTO_ERROR, TEXTO_OK
 from src.ui.widgets import (
     SIMBOLOS,
@@ -66,9 +72,17 @@ class ProductDialog(QDialog):
             grupo.addButton(radio)
             modos.addWidget(radio)
         modos.addStretch()
+        self.boton_foto = QPushButton("Leer foto de etiqueta (IA)")
+        self.boton_foto.setAutoDefault(False)
+        self.boton_foto.clicked.connect(self.elegir_foto)
+        modos.addWidget(self.boton_foto)
+        self.estado_lectura = etiqueta_multilinea()
+        self.estado_lectura.hide()
+        self._campos_al_leer: dict = {}
 
         disposicion = QVBoxLayout(self)
         disposicion.addLayout(modos)
+        disposicion.addWidget(self.estado_lectura)
         disposicion.addWidget(self._crear_grupo_nuevo())
         disposicion.addWidget(self._crear_grupo_existente())
         disposicion.addWidget(self._crear_grupo_lote())
@@ -223,6 +237,103 @@ class ProductDialog(QDialog):
             mensaje = f"Vence en {dias} {'día' if dias == 1 else 'días'}."
             color = TEXTO_AVISO if dias <= 30 else TEXTO_OK
         mostrar_mensaje(self.aviso_fechas, mensaje, color)
+
+    # -- Lectura de etiqueta (opcional) --------------------------------------
+
+    def elegir_foto(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Foto de la etiqueta", "", "Imágenes (*.jpg *.jpeg *.png *.webp)"
+        )
+        if ruta:
+            self.leer_foto(Path(ruta))
+
+    def leer_foto(self, ruta: Path) -> None:
+        modelo = cargar_config(self.repo.db_path.parent).get("modelo_ollama")
+        self.boton_foto.setEnabled(False)
+        # Lo que se escriba mientras se lee la foto no se sobrescribe.
+        self._campos_al_leer = self._valores_actuales()
+        self._informar(
+            "Leyendo la etiqueta… puede tardar varios minutos. Puede seguir escribiendo.",
+            TEXTO_AVISO,
+        )
+        self._lector = LectorEtiqueta(ruta, modelo or MODELO_POR_DEFECTO)
+        self._lector.leido.connect(self.aplicar_lectura)
+        self._lector.fallo.connect(self.mostrar_fallo)
+        self._lector.start()
+
+    def _informar(self, mensaje: str, color: str) -> None:
+        mostrar_mensaje(self.estado_lectura, mensaje, color)
+        self.estado_lectura.show()
+
+    def mostrar_fallo(self, mensaje: str) -> None:
+        self.boton_foto.setEnabled(True)
+        self._informar(mensaje, TEXTO_ERROR)
+
+    def _valores_actuales(self) -> dict:
+        return {
+            "nombre_comercial": self.nombre_comercial.text(),
+            "nombre_tecnico": self.nombre_tecnico.text(),
+            "fecha_elaboracion": self.elaboracion.date(),
+            "fecha_vencimiento": self.vencimiento.date(),
+            "cantidad": self.cantidad.text(),
+        }
+
+    def _sin_tocar(self, campo: str) -> bool:
+        actual = self._valores_actuales()[campo]
+        return self._campos_al_leer.get(campo, actual) == actual
+
+    def aplicar_lectura(self, datos: dict) -> None:
+        """Completa solo lo detectado; el usuario revisa y corrige antes de guardar."""
+        self.boton_foto.setEnabled(True)
+        leidos: list[str] = []
+        faltan: list[str] = []
+
+        if self._producto_nuevo():
+            for campo, caja, nombre in (
+                ("nombre_comercial", self.nombre_comercial, "nombre comercial"),
+                ("nombre_tecnico", self.nombre_tecnico, "nombre técnico"),
+            ):
+                if datos.get(campo) and self._sin_tocar(campo):
+                    caja.setText(datos[campo])
+                    leidos.append(nombre)
+                elif not datos.get(campo):
+                    faltan.append(nombre)
+
+        for campo, selector, nombre in (
+            ("fecha_elaboracion", self.elaboracion, "elaboración"),
+            ("fecha_vencimiento", self.vencimiento, "vencimiento"),
+        ):
+            if datos.get(campo) and self._sin_tocar(campo):
+                selector.setDate(QDate.fromString(datos[campo], "yyyy-MM-dd"))
+                leidos.append(nombre)
+            elif not datos.get(campo):
+                faltan.append(nombre)
+
+        if self._aplicar_cantidad(datos.get("cantidad"), datos.get("unidad")):
+            leidos.append("cantidad")
+        else:
+            faltan.append("cantidad")
+
+        mensaje = "Revise todo antes de guardar."
+        if leidos:
+            mensaje += f" Leído: {', '.join(leidos)}."
+        if faltan:
+            mensaje += f" Sin leer, complete a mano: {', '.join(faltan)}."
+        self._informar(mensaje, TEXTO_AVISO)
+
+    def _aplicar_cantidad(self, cantidad: float | None, unidad: str | None) -> bool:
+        # Sin unidad no se carga: el número podría tomarse en la unidad equivocada.
+        if cantidad is None or unidad is None or not self._sin_tocar("cantidad"):
+            return False
+        tipo = next(t for t, unidades in FACTORES.items() if unidad in unidades)
+        if self._producto_nuevo():
+            self.tipo.setCurrentIndex(self.tipo.findData(tipo.value))
+        elif self._tipo_actual() != tipo.value:
+            return False
+        texto = format(Decimal(str(cantidad)).normalize(), "f").replace(".", ",")
+        self.unidad.setCurrentIndex(self.unidad.findData(unidad))
+        self.cantidad.setText(texto)
+        return True
 
     # -- Guardado ------------------------------------------------------------
 
