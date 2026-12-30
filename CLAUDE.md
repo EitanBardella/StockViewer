@@ -55,6 +55,14 @@ No se bloquea el descuento: el repositorio permite el gasto si alcanza el stock.
 marca el lote y pide confirmación. Un lote está vencido desde el día siguiente a su fecha de
 vencimiento; `POR_VENCER` abarca de hoy a 30 días.
 
+## Ejecutar
+
+```powershell
+.\.venv\Scripts\python.exe main.py
+```
+
+`tests/test_ui.py` prueba la interfaz sin pantalla (`QT_QPA_PLATFORM=offscreen`).
+
 ## Verificación
 
 Instalación del entorno de desarrollo (una vez, requiere internet):

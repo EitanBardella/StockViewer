@@ -144,6 +144,17 @@ def test_estados_y_filtros(repo, producto):
         ids("OTRO")
 
 
+def test_producto_con_lote_es_atomico(repo):
+    datos = ("Talco", "Silicato", "MASA", "2026-01-01", "2027-01-01")
+    with pytest.raises(UnidadError):
+        repo.crear_producto_con_lote(*datos, "1", "L")
+    assert repo.listar_productos() == []
+
+    lote_id = repo.crear_producto_con_lote(*datos, "2", "kg")
+    assert lote(repo, lote_id)["stock_actual"] == 2_000_000
+    assert len(repo.listar_movimientos()) == 1
+
+
 # -- Gastos -------------------------------------------------------------------
 
 

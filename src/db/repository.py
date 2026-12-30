@@ -43,7 +43,7 @@ def _fecha_iso(valor: date | str) -> str:
     return texto
 
 
-def _normalizar(texto: str) -> str:
+def normalizar(texto: str) -> str:
     """Minúsculas y sin acentos, para que 'acido' encuentre 'Ácido'."""
     descompuesto = unicodedata.normalize("NFKD", texto.casefold())
     return "".join(c for c in descompuesto if not unicodedata.combining(c))
@@ -64,7 +64,7 @@ class StockRepository:
     def _conexion(self) -> Iterator[sqlite3.Connection]:
         conn = get_connection(self.db_path)
         try:
-            conn.create_function("normalizar", 1, _normalizar, deterministic=True)
+            conn.create_function("normalizar", 1, normalizar, deterministic=True)
             yield conn
         finally:
             conn.close()
@@ -91,16 +91,37 @@ class StockRepository:
     def crear_producto(
         self, nombre_comercial: str, nombre_tecnico: str, tipo_unidad: str, notas: str = ""
     ) -> int:
-        comercial, tecnico = nombre_comercial.strip(), nombre_tecnico.strip()
-        if not comercial or not tecnico:
-            raise RepositorioError("El nombre comercial y el nombre técnico son obligatorios.")
-        tipo = validar_tipo(tipo_unidad)
         with self._transaccion() as conn:
-            return conn.execute(
-                "INSERT INTO productos (nombre_comercial, nombre_tecnico, tipo_unidad, notas)"
-                " VALUES (?, ?, ?, ?)",
-                (comercial, tecnico, tipo.value, notas),
-            ).lastrowid
+            return self._insertar_producto(
+                conn, nombre_comercial, nombre_tecnico, tipo_unidad, notas
+            )
+
+    def crear_producto_con_lote(
+        self,
+        nombre_comercial: str,
+        nombre_tecnico: str,
+        tipo_unidad: str,
+        fecha_elaboracion: date | str,
+        fecha_vencimiento: date | str,
+        cantidad: float | str,
+        unidad: str,
+        notas_producto: str = "",
+        notas_lote: str = "",
+    ) -> int:
+        """Crea producto, primer lote e ingreso en una transacción. Devuelve el id del lote."""
+        with self._transaccion() as conn:
+            producto_id = self._insertar_producto(
+                conn, nombre_comercial, nombre_tecnico, tipo_unidad, notas_producto
+            )
+            return self._insertar_lote(
+                conn,
+                producto_id,
+                fecha_elaboracion,
+                fecha_vencimiento,
+                cantidad,
+                unidad,
+                notas_lote,
+            )
 
     def listar_productos(self, busqueda: str = "") -> list[dict]:
         return self._consultar(
@@ -128,34 +149,17 @@ class StockRepository:
         fecha_ingreso: date | str | None = None,
     ) -> int:
         """Crea el lote y su movimiento de INGRESO (fecha de hoy si no se indica)."""
-        elaboracion = _fecha_iso(fecha_elaboracion)
-        vencimiento = _fecha_iso(fecha_vencimiento)
-        if vencimiento < elaboracion:
-            raise RepositorioError("El vencimiento no puede ser anterior a la elaboración.")
-        ingreso = _fecha_iso(fecha_ingreso if fecha_ingreso is not None else date.today())
-
         with self._transaccion() as conn:
-            producto = conn.execute(
-                "SELECT tipo_unidad FROM productos WHERE id = ?", (producto_id,)
-            ).fetchone()
-            if producto is None:
-                raise NoEncontradoError(f"No existe el producto {producto_id}.")
-            milli = to_milli_base(cantidad, unidad, producto["tipo_unidad"])
-            lote_id = conn.execute(
-                "INSERT INTO lotes (producto_id, fecha_elaboracion, fecha_vencimiento,"
-                " cantidad_inicial, stock_actual, estado, notas) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    producto_id,
-                    elaboracion,
-                    vencimiento,
-                    milli,
-                    milli,
-                    _estado_guardado(milli, vencimiento),
-                    notas,
-                ),
-            ).lastrowid
-            self._insertar_movimiento(conn, lote_id, "INGRESO", ingreso, milli)
-            return lote_id
+            return self._insertar_lote(
+                conn,
+                producto_id,
+                fecha_elaboracion,
+                fecha_vencimiento,
+                cantidad,
+                unidad,
+                notas,
+                fecha_ingreso,
+            )
 
     def listar_lotes(
         self, busqueda: str = "", filtro: str = "TODOS", hoy: date | str | None = None
@@ -298,6 +302,63 @@ class StockRepository:
         return filas
 
     # -- Auxiliares (se usan dentro de una transacción) ----------------------
+
+    @staticmethod
+    def _insertar_producto(
+        conn: sqlite3.Connection,
+        nombre_comercial: str,
+        nombre_tecnico: str,
+        tipo_unidad: str,
+        notas: str,
+    ) -> int:
+        comercial, tecnico = nombre_comercial.strip(), nombre_tecnico.strip()
+        if not comercial or not tecnico:
+            raise RepositorioError("El nombre comercial y el nombre técnico son obligatorios.")
+        tipo = validar_tipo(tipo_unidad)
+        return conn.execute(
+            "INSERT INTO productos (nombre_comercial, nombre_tecnico, tipo_unidad, notas)"
+            " VALUES (?, ?, ?, ?)",
+            (comercial, tecnico, tipo.value, notas),
+        ).lastrowid
+
+    def _insertar_lote(
+        self,
+        conn: sqlite3.Connection,
+        producto_id: int,
+        fecha_elaboracion: date | str,
+        fecha_vencimiento: date | str,
+        cantidad: float | str,
+        unidad: str,
+        notas: str,
+        fecha_ingreso: date | str | None = None,
+    ) -> int:
+        elaboracion = _fecha_iso(fecha_elaboracion)
+        vencimiento = _fecha_iso(fecha_vencimiento)
+        if vencimiento < elaboracion:
+            raise RepositorioError("El vencimiento no puede ser anterior a la elaboración.")
+        ingreso = _fecha_iso(fecha_ingreso if fecha_ingreso is not None else date.today())
+
+        producto = conn.execute(
+            "SELECT tipo_unidad FROM productos WHERE id = ?", (producto_id,)
+        ).fetchone()
+        if producto is None:
+            raise NoEncontradoError(f"No existe el producto {producto_id}.")
+        milli = to_milli_base(cantidad, unidad, producto["tipo_unidad"])
+        lote_id = conn.execute(
+            "INSERT INTO lotes (producto_id, fecha_elaboracion, fecha_vencimiento,"
+            " cantidad_inicial, stock_actual, estado, notas) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                producto_id,
+                elaboracion,
+                vencimiento,
+                milli,
+                milli,
+                _estado_guardado(milli, vencimiento),
+                notas,
+            ),
+        ).lastrowid
+        self._insertar_movimiento(conn, lote_id, "INGRESO", ingreso, milli)
+        return lote_id
 
     @staticmethod
     def _obtener_lote(conn: sqlite3.Connection, lote_id: int) -> sqlite3.Row:

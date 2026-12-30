@@ -96,6 +96,14 @@ def from_milli_base(valor: int, unidad: str, tipo_unidad: str) -> float:
     return valor / _factor(unidad, tipo_unidad)
 
 
+def format_numero(valor_milli: int, unidad: str, tipo_unidad: str) -> str:
+    """El valor expresado en `unidad`, sin ceros sobrantes y con coma decimal."""
+    numero = format(Decimal(valor_milli) / _factor(unidad, tipo_unidad), "f")
+    if "." in numero:
+        numero = numero.rstrip("0").rstrip(".")
+    return numero.replace(".", ",")
+
+
 def format_stock(valor_milli: int, tipo_unidad: str) -> str:
     """Texto legible: `1,5 L`, `250 cm³`, `2 kg`, `0,5 g`."""
     tipo = validar_tipo(tipo_unidad)
@@ -107,7 +115,4 @@ def format_stock(valor_milli: int, tipo_unidad: str) -> str:
     else:
         unidad, simbolo = chica, simbolo_chico
 
-    numero = format(Decimal(valor_milli) / FACTORES[tipo][unidad], "f")
-    if "." in numero:
-        numero = numero.rstrip("0").rstrip(".")
-    return f"{numero.replace('.', ',')} {simbolo}"
+    return f"{format_numero(valor_milli, unidad, tipo)} {simbolo}"
